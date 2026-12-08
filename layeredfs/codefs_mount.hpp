@@ -26,6 +26,7 @@ namespace LayeredFs {
 constexpr size_t CodeFsMaxFiles = 64;
 constexpr size_t CodeFsModPathCapacity = 80;
 constexpr size_t CodeFsMaxPatches = 64;
+constexpr size_t CodeFsMaxGlobalModules = 8;
 
 struct CodeFsPatchFile {
     char path[SdTreePathCapacity];
@@ -51,8 +52,10 @@ struct CodeFsMountWorkspace {
     /// For an R launch of a Switch 1 game (prepareCodeFsHomebrewMount): the
     /// SD file served as the game's rtld. Empty for a mod view.
     char rtld_path[CodeFsModPathCapacity];
-    /// The SD file of kaiHEN's attach module when the view has it, else empty.
-    char module_path[CodeFsModPathCapacity];
+    /// Global subsdk modules (kaiHEN's attach module + /kaihen/subsdks/*.nso).
+    /// CodeFsViewEntry::source_index selects the path for CodeFsSource::Module.
+    char module_paths[CodeFsMaxGlobalModules][CodeFsModPathCapacity];
+    size_t module_count;
     char package_path[CodeFsModPathCapacity];
     char patch_scan_path[SdTreePathCapacity];
     size_t loose_count;
@@ -80,6 +83,14 @@ struct CodeFsMountResult {
 /// kaiHEN's attach module on the SD card, as the release installs it.
 inline constexpr char AttachModulePath[] = "/kaihen/bin/attach/subsdk";
 static_assert(sizeof(AttachModulePath) <= CodeFsModPathCapacity);
+
+/// Global Switch 2 subsdk modules loaded into every 64-bit Switch 2 game.
+inline constexpr char GlobalModulesDir[] = "/kaihen/subsdks";
+static_assert(sizeof(GlobalModulesDir) + 2 < CodeFsModPathCapacity);
+
+/// Global Switch 1 BC subsdk modules loaded into every Switch 1 game (0100...).
+inline constexpr char GlobalSw1ModulesDir[] = "/kaihen/subsdks-sw1";
+static_assert(sizeof(GlobalSw1ModulesDir) + 2 < CodeFsModPathCapacity);
 
 /// Prepare an ExeFS view for one *already qualified native* CodeFS object.
 /// This function does not install a hook or publish the workspace to readers.

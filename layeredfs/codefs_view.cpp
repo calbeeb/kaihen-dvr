@@ -297,7 +297,7 @@ CodeFsViewResult buildCodeFsView(const CodeFsViewSources& sources,
 }
 
 bool addCodeFsModule(CodeFsViewEntry* entries, size_t capacity, size_t* count,
-                     uint64_t size) {
+                     uint64_t size, uint32_t source_index) {
     if (!entries || !count || *count >= capacity) {
         return false;
     }
@@ -309,7 +309,7 @@ bool addCodeFsModule(CodeFsViewEntry* entries, size_t capacity, size_t* count,
     setModuleName(entry.name, slot);
     entry.size = size;
     entry.source = CodeFsSource::Module;
-    entry.source_index = 0;
+    entry.source_index = source_index;
     (*count)++;
     return true;
 }

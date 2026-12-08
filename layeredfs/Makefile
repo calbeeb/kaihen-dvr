@@ -208,7 +208,7 @@ build/signed-policy.a64.o: signed_policy.cpp signed_policy.hpp \
 build/codefs-mount.a64.o: codefs_mount.cpp codefs_mount.hpp \
                           codefs_identity.hpp codefs_scan.hpp \
                           signed_policy.hpp | build
-	$(A64_PREFIX)g++ $(SWITCH2_CPU) -mtp=soft -std=gnu++20 -O2 \
+	$(A64_PREFIX)g++ $(SWITCH2_CPU) -mtp=soft -std=gnu++20 -Os \
 	    -Wall -Wextra -Werror -MMD -MP -ffreestanding -fno-builtin \
 	    -fno-exceptions -fno-rtti -fPIE -c $< -o $@
 

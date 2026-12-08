@@ -60,6 +60,10 @@ const CodeFsFileSpec patch_sets[] = {{"first", 0}};
 const CodeFsFileSpec patch_files[] = {{"12ab.ips", 16}};
 FakeDirectory patch_root = {};
 FakeDirectory patch_set = {};
+FakeDirectory global_modules_directory = {};
+const CodeFsFileSpec* global_module_files = nullptr;
+size_t global_module_file_count = 0;
+bool global_modules_folder_exists = false;
 
 /// nx-hbloader on SD, when present.
 bool loader_exists = true;
@@ -193,6 +197,11 @@ uint32_t openDirectory(void* fs, CodeFsDirectoryOutput* out,
             *directory = {patch_files, 1, 0, true, false};
         } else if (std::strcmp(path, "/kaihen/exefs_patches") == 0) {
             return 0x202;
+        } else if (std::strcmp(path, GlobalModulesDir) == 0 ||
+                   std::strcmp(path, GlobalSw1ModulesDir) == 0) {
+            if (!global_modules_folder_exists) return 0x202;
+            directory = &global_modules_directory;
+            *directory = {global_module_files, global_module_file_count, 0, true, false};
         } else {
             std::strcpy(observed_loose_path, path);
             if (!loose_folder_exists) return 0x202;
@@ -244,9 +253,49 @@ void testAttachModule(const CodeFsFileMethods& file_methods,
     const auto* module = findCodeFsViewEntry(workspace.view, workspace.view_count,
                                              "/subsdk0");
     assert(module && module->source == CodeFsSource::Module && module->size == ModuleSize);
-    assert(std::strcmp(workspace.module_path, AttachModulePath) == 0);
+    assert(workspace.module_count == 1 &&
+           std::strcmp(workspace.module_paths[0], AttachModulePath) == 0);
     assert(findCodeFsViewEntry(workspace.view, workspace.view_count, "/main")->source ==
            CodeFsSource::Native);
+
+    // Global /kaihen/subsdks/*.nso modules load after attach, skipping dotfiles
+    // and non-.nso entries.
+    const CodeFsFileSpec global_mods[] = {
+        {"._mac_junk.nso", 128},
+        {"readme.txt", 64},
+        {"ounce_rumble.nso", 4096},
+        {"empty.nso", 0},
+    };
+    global_modules_folder_exists = true;
+    global_module_files = global_mods;
+    global_module_file_count = 4;
+    result = prepareCodeFsMount(&native_fs, &sd_fs, program_id, file_methods,
+                                directory_methods, &workspace, true);
+    assert(result.status == CodeFsMountStatus::Ready && workspace.module_count == 2);
+    const auto* mod0 = findCodeFsViewEntry(workspace.view, workspace.view_count, "/subsdk0");
+    const auto* mod1 = findCodeFsViewEntry(workspace.view, workspace.view_count, "/subsdk1");
+    assert(mod0 && mod0->source == CodeFsSource::Module && mod0->source_index == 0);
+    assert(mod1 && mod1->source == CodeFsSource::Module && mod1->source_index == 1 &&
+           mod1->size == 4096);
+    assert(std::strcmp(workspace.module_paths[0], AttachModulePath) == 0);
+    assert(std::strcmp(workspace.module_paths[1], "/kaihen/subsdks/ounce_rumble.nso") == 0);
+
+    // Switch 1 (0100...) games load global modules from /kaihen/subsdks-sw1/*.nso
+    // (without the Switch 2 attach module).
+    const uint64_t sw1_program_id = 0x010042d022aea000ULL;
+    std::memcpy(policy + 0x90, &sw1_program_id, sizeof(sw1_program_id));
+    result = prepareCodeFsMount(&native_fs, &sd_fs, sw1_program_id, file_methods,
+                                directory_methods, &workspace, true);
+    assert(result.status == CodeFsMountStatus::Ready && workspace.module_count == 1);
+    const auto* sw1_mod0 = findCodeFsViewEntry(workspace.view, workspace.view_count, "/subsdk0");
+    assert(sw1_mod0 && sw1_mod0->source == CodeFsSource::Module &&
+           sw1_mod0->source_index == 0 && sw1_mod0->size == 4096);
+    assert(std::strcmp(workspace.module_paths[0], "/kaihen/subsdks-sw1/ounce_rumble.nso") == 0);
+    std::memcpy(policy + 0x90, &program_id, sizeof(program_id));
+
+    global_modules_folder_exists = false;
+    global_module_files = nullptr;
+    global_module_file_count = 0;
 
     // Without the setting, without the file, or for a 32-bit game, a game
     // without mods keeps its native CodeFS.
@@ -261,7 +310,8 @@ void testAttachModule(const CodeFsFileMethods& file_methods,
     policy[0xc] = 0;
     result = prepareCodeFsMount(&native_fs, &sd_fs, program_id, file_methods,
                                 directory_methods, &workspace, true);
-    assert(result.status == CodeFsMountStatus::NativeOnly && !workspace.module_path[0]);
+    assert(result.status == CodeFsMountStatus::NativeOnly && workspace.module_count == 0 &&
+           !workspace.module_paths[0][0]);
     policy[0xc] = 1;
 
     // Only Switch 2 games, which run with 04 program IDs.

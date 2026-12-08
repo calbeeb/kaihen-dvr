@@ -207,7 +207,58 @@ void resetWorkspace(CodeFsMountWorkspace* workspace) {
     workspace->native_count = 0;
     workspace->program_id = 0;
     workspace->rtld_path[0] = '\0';
-    workspace->module_path[0] = '\0';
+    workspace->module_count = 0;
+    for (size_t i = 0; i < CodeFsMaxGlobalModules; i++) {
+        workspace->module_paths[i][0] = '\0';
+    }
+}
+
+/// Scans @p dir_path for *.nso modules, appending paths and sizes up to
+/// CodeFsMaxGlobalModules. Missing or unreadable directory adds 0 modules.
+void scanGlobalModules(void* sd_filesystem,
+                       const CodeFsDirectoryMethods& methods,
+                       const char* dir_path,
+                       size_t dir_len,
+                       CodeFsMountWorkspace* workspace,
+                       uint64_t (&sizes)[CodeFsMaxGlobalModules],
+                       size_t* count) {
+    void* directory = nullptr;
+    CodeFsDirectoryOutput output = {&directory};
+    if (methods.open(sd_filesystem, &output, dir_path, 3) || !directory) {
+        if (directory) methods.release(directory);
+        return;
+    }
+
+    const CodeFsDirectoryBuffer buffer = {&workspace->directory_entry,
+                                          sizeof(workspace->directory_entry)};
+    while (*count < CodeFsMaxGlobalModules) {
+        uint64_t read_count = 0;
+        if (methods.read(directory, &read_count, &buffer) || read_count == 0)
+            break;
+        auto& e = workspace->directory_entry;
+        if (read_count != 1 || e.type != 1 || e.file_size <= 0 ||
+            e.name[0] == '\0' || e.name[0] == '.')
+            continue;
+        size_t len = 0;
+        while (len < CodeFsModPathCapacity && e.name[len] &&
+               e.name[len] != '/' && e.name[len] != '\\')
+            len++;
+        if (len <= 4 || e.name[len] != '\0' || e.name[len - 4] != '.' ||
+            ((e.name[len - 3] | 0x20) != 'n') ||
+            ((e.name[len - 2] | 0x20) != 's') ||
+            ((e.name[len - 1] | 0x20) != 'o'))
+            continue;
+        if (dir_len + 1 + len >= CodeFsModPathCapacity)
+            continue;
+
+        char* dest = workspace->module_paths[*count];
+        for (size_t i = 0; i < dir_len; i++) dest[i] = dir_path[i];
+        dest[dir_len] = '/';
+        for (size_t i = 0; i <= len; i++) dest[dir_len + 1 + i] = e.name[i];
+        sizes[*count] = static_cast<uint64_t>(e.file_size);
+        (*count)++;
+    }
+    methods.release(directory);
 }
 
 /// The size of a file on SD, or false when it cannot be opened.
@@ -333,11 +384,29 @@ CodeFsMountResult prepareCodeFsMount(void* native_filesystem,
         workspace->package_files, CodeFsMaxFiles, &package_count) ==
         CodeFsPackageStatus::Success;
     const bool has_mods = loose_count || workspace->has_package || workspace->patch_count;
-    // Switch 2 games run with 04 program IDs.
-    uint64_t module_size = 0;
-    const bool module = add_module && (requested_program_id >> 56) == 0x04 &&
-        sdFileSize(sd_filesystem, file_methods, AttachModulePath, &module_size);
-    if (!has_mods && !module) {
+    // Switch 2 games run with 04 program IDs; Switch 1 BC games run with 01 program IDs.
+    uint64_t module_sizes[CodeFsMaxGlobalModules] = {};
+    size_t candidate_modules = 0;
+    if ((requested_program_id >> 56) == 0x04) {
+        uint64_t attach_size = 0;
+        if (add_module &&
+            sdFileSize(sd_filesystem, file_methods, AttachModulePath, &attach_size)) {
+            size_t idx = 0;
+            for (; AttachModulePath[idx]; idx++)
+                workspace->module_paths[0][idx] = AttachModulePath[idx];
+            workspace->module_paths[0][idx] = '\0';
+            module_sizes[0] = attach_size;
+            candidate_modules = 1;
+        }
+        scanGlobalModules(sd_filesystem, directory_methods,
+                          GlobalModulesDir, sizeof(GlobalModulesDir) - 1,
+                          workspace, module_sizes, &candidate_modules);
+    } else if ((requested_program_id >> 56) == 0x01) {
+        scanGlobalModules(sd_filesystem, directory_methods,
+                          GlobalSw1ModulesDir, sizeof(GlobalSw1ModulesDir) - 1,
+                          workspace, module_sizes, &candidate_modules);
+    }
+    if (!has_mods && candidate_modules == 0) {
         return {CodeFsMountStatus::NativeOnly,
                 CodeFsIdentityStatus::NotChecked, loose_scan,
                 CodeFsViewResult::InvalidInput};
@@ -390,17 +459,27 @@ CodeFsMountResult prepareCodeFsMount(void* native_filesystem,
                 view_result};
     }
 
-    // The module is for 64-bit code: a 32-bit game keeps its own modules.
-    const bool module_added = module && identity.is_64bit &&
-        addCodeFsModule(workspace->view, CodeFsMaxFiles, &view_count, module_size);
-    if (module_added) {
-        size_t index = 0;
-        for (; AttachModulePath[index]; index++)
-            workspace->module_path[index] = AttachModulePath[index];
-        workspace->module_path[index] = '\0';
-    } else if (!has_mods) {
-        return {CodeFsMountStatus::NativeOnly, identity.status, native_scan,
-                view_result};
+    // Global modules are for 64-bit code: a 32-bit game keeps its own modules.
+    size_t added_modules = 0;
+    if (identity.is_64bit) {
+        for (size_t i = 0; i < candidate_modules; i++) {
+            if (!addCodeFsModule(workspace->view, CodeFsMaxFiles, &view_count,
+                                 module_sizes[i], static_cast<uint32_t>(i))) {
+                break;
+            }
+            added_modules++;
+        }
+    }
+    if (added_modules > 0) {
+        workspace->module_count = added_modules;
+    } else {
+        for (size_t i = 0; i < candidate_modules; i++)
+            workspace->module_paths[i][0] = '\0';
+        workspace->module_count = 0;
+        if (!has_mods) {
+            return {CodeFsMountStatus::NativeOnly, identity.status, native_scan,
+                    view_result};
+        }
     }
 
     workspace->native_count = native_count;
