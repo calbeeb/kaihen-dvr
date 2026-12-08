@@ -46,7 +46,8 @@ class PluginLauncher {
         /// An earlier action asked it to exit already.
         bool old_closing;
         /// Its control session, or INVALID_HANDLE. Given back in Outcome
-        /// when the process was not stopped.
+        /// when the process was not stopped, unless an exit request that
+        /// the plugin has not answered still uses it.
         Handle old_control;
     };
 
@@ -54,7 +55,9 @@ class PluginLauncher {
         Request request;
         Result result;
         bool stopped;    ///< The old process is gone.
-        bool closing;    ///< The old process was asked to exit, or being ended.
+        /// The old process was asked to exit, or is being ended. When
+        /// neither this nor stopped is set, it runs as before.
+        bool closing;
         bool ready;      ///< The new process signaled its ready event.
         u64 new_process; ///< Zero when none was started.
         /// The new process's control session, or INVALID_HANDLE. The caller owns it.
@@ -136,20 +139,20 @@ class PluginLauncher {
     Result writePackage();
     Result stopOldProcess();
     Result waitForExit(bool* out_refused);
-    Result sendExitRequest(u64 process, Handle control);
+    Result sendExitRequest(u64 process, Handle control, bool takes_control);
     ExitRequestCall** findExitRequest(u64 process);
-    void releaseExitRequest(ExitRequestCall** link);
+    void releaseExitRequest(ExitRequestCall** link, Handle* out_control);
     Result startNewProcess();
     Result startProcess(u64 process);
     Result launchProcess(u64 program_id, u64* out_process);
     Result parkAndLaunch(GameMemory& memory, GameMount& mount, LaunchCall& call,
                          bool* out_launched);
     Result exchangeCodeMount(GameGate& gate, GameMount& mount, const LaunchCall& call);
-    Result startThreadAndHandOff(HandoffCall& call, u64 process);
+    Result startThreadAndHandOff(HandoffCall** call, u64 process);
     static Result adoptPlugin(HandoffCall& call);
     static Result adoptHen(HandoffCall& call);
     Result handOff(u64 process);
-    void abandonHandOff(HandoffCall& call, u64 process);
+    bool abandonHandOff(HandoffCall& call, u64 process);
     Result terminate(u64 process);
 
     GameArm& game_;

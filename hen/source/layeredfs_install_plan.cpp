@@ -149,7 +149,10 @@ Result LayeredFsInstallation::prepare(Service* ro, Handle fs_process,
         return InvalidState;
     plan_ = {};
     carry_ = carry;
-    const bool reuse = carry.state == HenLayeredFsCarryState_Reusable;
+    const bool reuse = carry.state == HenLayeredFsCarryState_Reusable &&
+        carry.region_size >= HeapExpansion;
+    reuses_region_ = reuse;
+    region_size_ = reuse ? carry.region_size : HeapExpansion;
     prepare_step_ = LayeredFsPrepareStep::QualifyImage;
     const Result image_result = LayeredFs::qualifyFsImage(
         ro, fs_process, reuse ? 0 : HeapExpansion,
@@ -187,9 +190,8 @@ Result LayeredFsInstallation::prepare(Service* ro, Handle fs_process,
     }
     // An earlier HEN's region is the last one of FS's heap.
     const u64 heap_end = plan_.image.heap_base + plan_.image.heap_size;
-    if (reuse && (carry.region_size != HeapExpansion ||
-                  plan_.image.heap_size < HeapExpansion ||
-                  carry.region_base != heap_end - HeapExpansion)) {
+    if (reuse && (plan_.image.heap_size < region_size_ ||
+                  carry.region_base != heap_end - region_size_)) {
         trigger_.reset();
         return InvalidState;
     }
@@ -690,7 +692,7 @@ Result LayeredFsInstallation::clearReusedRegion(Handle storage,
                                                 s64 pointer_offset,
                                                 s64 data_offset) {
     if (!prepared_ || tail_attempted_) return InvalidState;
-    if (carry_.state != HenLayeredFsCarryState_Reusable) return 0;
+    if (!reuses_region_) return 0;
     static const u8 zero[0x1000] = {};
     LayeredFsHeapChannel writer(storage, pointer_offset, data_offset);
     R_TRY(writer.begin());
@@ -742,9 +744,10 @@ Result LayeredFsInstallation::codeFsIdle(Handle storage, s64 pointer_offset,
     return result;
 }
 
-/// Waits until no FS worker can return into the resident. Both counters must
+/// Waits until no FS worker can return into the resident. The counters must
 /// stay at zero for a while: a worker runs a few instructions before it
-/// counts itself and after it stops.
+/// counts itself and after it stops. active_entries has every entry;
+/// in_flight only the RomFS ones, for a shorter time.
 Result LayeredFsInstallation::waitForWorkers(Handle storage,
                                              s64 pointer_offset,
                                              s64 data_offset) {
@@ -832,12 +835,15 @@ Result LayeredFsInstallation::uninstall(Handle storage, s64 pointer_offset,
     R_TRY(ouncehenQueryFsMemory(ro_, fs_process_, plan_.heap_source, &region));
     if (region.type != MemType_Heap || region.perm != Perm_Rw || region.attr ||
         region.addr > plan_.heap_source ||
-        region.addr + region.size < plan_.heap_source + HeapExpansion)
+        region.addr + region.size < plan_.heap_source + region_size_)
         return InvalidState;
     carry->state = HenLayeredFsCarryState_Reusable;
     carry->region_base = plan_.heap_source;
-    carry->region_size = HeapExpansion;
+    carry->region_size = region_size_;
     carry->sd_interface = plan_.sd_interface;
+    // Views that could not be retired first: nothing reads them any more.
+    for (const LayeredFsSnapshot* view = versions_; view; view = view->next)
+        deleteCacheFile(view->cache_path);
     return 0;
 }
 

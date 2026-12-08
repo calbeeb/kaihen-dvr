@@ -48,9 +48,17 @@ constexpr char GamePackageFile[] = "/kaihen/bin/game/exefs.nsp";
 /// a second, while the game runs.
 constexpr u32 CaptureAttempts = 20;
 constexpr u64 CaptureIntervalNs = 1000000000;
+constexpr HidNpadIdType InputIds[] = {
+    HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3,
+    HidNpadIdType_No4, HidNpadIdType_No5, HidNpadIdType_No6,
+    HidNpadIdType_No7, HidNpadIdType_No8, HidNpadIdType_Handheld,
+};
 /// How long sampleOverrideButton waits for each controller to post a new
 /// sample.
 constexpr u64 InputSampleIntervalNs = 50000000;
+/// How long Loader stays parked for a game's second code mount. It never
+/// comes when Loader was parked between the two.
+constexpr u64 SecondMountWaitNs = 5000000000;
 
 /// Switch 2 games and Switch 2 Editions (04 IDs) and Switch 1 games (01).
 bool isApplicationProgram(u64 program_id) {
@@ -446,14 +454,23 @@ Result GameArm::openPackage() {
     return 0;
 }
 
+/// Only PM's answer that there is no application counts as none.
+bool GameArm::applicationRunning() const {
+    u64 process_id = 0;
+    return pmdmntGetApplicationProcessId(&process_id) != ProcessNotFound;
+}
+
+/// Parks Loader while the button is held and no application runs. The button
+/// must still be held when a game's first code mount arrives.
 Result GameArm::waitForInput() {
-    if (sampleOverrideButton() != InputChoice::Pressed) {
+    if (sampleOverrideButton() != InputChoice::Pressed || applicationRunning()) {
         return 0;
     }
 
     if (!policy_ready_) {
         // The first R launch stays stock. PM identifies the running title,
         // then its live CodeFS supplies the signed policy for later launches.
+        // waitForProcess() gives up when the button is let go before that.
         capture_pending_ = true;
         capture_attempts_ = 0;
         capture_next_tick_ = 0;
@@ -472,7 +489,8 @@ Result GameArm::parkGate() {
     Result rc = gate_->park();
     trace_.write(GameTracePoint_GateParked, rc, gate_->diagnosticStep());
     if (R_FAILED(rc)) {
-        return restoreGate(rc);
+        // Tried again while the button is held.
+        return restoreGate(rc, State::OpenPackage);
     }
     status_.phase = HenGamePhase_WaitingForGame;
     state_ = State::WaitRequest;
@@ -520,12 +538,7 @@ Result GameArm::initializeInput() {
         R_TRY(hidActivateNpadWithRevision(NativeNpadRevision));
         const u32 styles = HidNpadStyleSet_NpadStandard | HidNpadStyleTag_NpadSystemExt;
         R_TRY(hidSetSupportedNpadStyleSet(styles));
-        const HidNpadIdType ids[] = {
-            HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3,
-            HidNpadIdType_No4, HidNpadIdType_No5, HidNpadIdType_No6,
-            HidNpadIdType_No7, HidNpadIdType_No8, HidNpadIdType_Handheld,
-        };
-        return hidSetSupportedNpadIdType(ids, sizeof(ids) / sizeof(ids[0]));
+        return hidSetSupportedNpadIdType(InputIds, sizeof(InputIds) / sizeof(InputIds[0]));
     };
     const Result rc = configure();
     if (R_FAILED(rc)) {
@@ -535,12 +548,23 @@ Result GameArm::initializeInput() {
     return rc;
 }
 
+/// Whether the last sample of a connected controller has the button. Unlike
+/// sampleOverrideButton() it does not wait, so a controller that posts its
+/// samples late still counts as holding it, and Loader is not kept waiting.
+bool GameArm::overrideButtonHeld() const {
+    for (HidNpadIdType id : InputIds) {
+        HidNpadSystemExtState state = {};
+        if (hidGetNpadStatesSystemExt(id, &state, 1) == 1 &&
+            (state.attributes & HidNpadAttribute_IsConnected) &&
+            (state.buttons & override_button_)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 GameArm::InputChoice GameArm::sampleOverrideButton() {
-    constexpr HidNpadIdType ids[] = {
-        HidNpadIdType_No1, HidNpadIdType_No2, HidNpadIdType_No3,
-        HidNpadIdType_No4, HidNpadIdType_No5, HidNpadIdType_No6,
-        HidNpadIdType_No7, HidNpadIdType_No8, HidNpadIdType_Handheld,
-    };
+    const auto& ids = InputIds;
     u64 previous[sizeof(ids) / sizeof(ids[0])] = {};
     bool baseline_valid[sizeof(ids) / sizeof(ids[0])] = {};
     for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); index++) {
@@ -589,7 +613,12 @@ Result GameArm::receiveGameMount() {
         bool ready = false;
         rc = gate_->pending(ready);
         if (R_FAILED(rc)) return restoreGate(rc);
-        if (!ready) return 0;
+        if (!ready) {
+            const bool give_up = status_.mounts == 0
+                                     ? !overrideButtonHeld()
+                                     : armGetSystemTick() >= second_mount_deadline_;
+            return give_up ? restoreGate(0, State::OpenPackage) : 0;
+        }
         trace_.write(GameTracePoint_RequestReady, 0, status_.mounts);
 
         rc = mount_->snapshot(before_step_, before_step_count_);
@@ -637,6 +666,10 @@ Result GameArm::receiveGameMount() {
     if (R_FAILED(rc)) {
         return restoreGate(rc);
     }
+    if (kind != GameRequest::Other && status_.mounts == 0 && !overrideButtonHeld()) {
+        // Let go before the game started: it starts as it would without R.
+        return restoreGate(0, State::OpenPackage);
+    }
     if ((kind == GameRequest::UnsupportedGame ||
          kind == GameRequest::Switch1Game) && status_.mounts == 0) {
         // While the gate is parked, each of Loader's FS requests waits for
@@ -666,6 +699,7 @@ Result GameArm::receiveGameMount() {
     if (status_.mounts == 0) {
         first_ = added;
         status_.mounts = 1;
+        second_mount_deadline_ = armGetSystemTick() + armNsToTicks(SecondMountWaitNs);
         return 0;
     }
     if (status_.mounts != 1 || !first_closed_ || added.object == first_.object) {
@@ -674,8 +708,8 @@ Result GameArm::receiveGameMount() {
 
     code_ = added;
     status_.mounts = 2;
-    // Opening a game without R never parks Loader. Once R arms a request,
-    // the selection stays latched through both CodeFS mounts.
+    // Opening a game without R never parks Loader. Once R is held at the
+    // first CodeFS mount, the selection stays latched through the second.
     package_.emplace(*memory_, filesystem_root_);
     rc = package_->open(GamePackagePath, current_mount_);
     trace_.write(GameTracePoint_PackageOpened, rc);
@@ -698,6 +732,7 @@ Result GameArm::waitForProcess() {
     Result rc = active_title_ ? pmdmntGetProcessId(&pid, active_title_)
                               : pmdmntGetApplicationProcessId(&pid);
     if (rc == ProcessNotFound) {
+        if (capture_pending_ && !overrideButtonHeld()) state_ = State::OpenPackage;
         return 0;
     }
     if (R_FAILED(rc) || !pid) {

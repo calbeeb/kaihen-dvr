@@ -117,6 +117,8 @@ class GameArm {
 
     Result openPackage();
     Result waitForInput();
+    bool applicationRunning() const;
+    bool overrideButtonHeld() const;
     Result parkGate();
     Result receiveGameMount();
     Result waitForProcess();
@@ -160,6 +162,7 @@ class GameArm {
     GameTrace trace_ = {};
     State state_ = State::Inactive;
     bool first_closed_ = false;
+    u64 second_mount_deadline_ = 0;
     bool input_ready_ = false;
     u64 override_button_ = HidNpadButton_R;
     u64 active_title_ = 0;

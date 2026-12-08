@@ -57,10 +57,31 @@ void testStatusFile() {
     assert(!ounce::nextStartedPlugin(&cursor, end, name, sizeof(name)));
 }
 
+void testNames() {
+    assert(ounce::samePluginName("Foo-1", "foo-1"));
+    assert(ounce::samePluginName("", ""));
+    assert(!ounce::samePluginName("foo", "foo2"));
+    assert(!ounce::samePluginName("foo2", "foo"));
+    assert(!ounce::samePluginName("foo[", "foo{"));
+}
+
+void testStatusLimits() {
+    static char text[ounce::MaxStatusSize + 1];
+    memset(text, 'a', sizeof(text));
+    assert(ounce::isCompletePluginStatus(text, 0));
+    assert(ounce::isCompletePluginStatus(text, ounce::MaxStatusSize - 1));
+    assert(!ounce::isCompletePluginStatus(text, ounce::MaxStatusSize));
+    memset(text, '\n', ounce::MaxStatusPlugins);
+    assert(ounce::isCompletePluginStatus(text, ounce::MaxStatusPlugins - 1));
+    assert(!ounce::isCompletePluginStatus(text, ounce::MaxStatusPlugins));
+}
+
 } // namespace
 
 int main() {
     testNso();
     testStatusFile();
+    testNames();
+    testStatusLimits();
     return 0;
 }

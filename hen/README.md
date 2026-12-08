@@ -77,7 +77,7 @@ version 14:
 | 102 `GetRunningPluginName` | the running plugins, with or without IPC |
 | 103 `GetPluginProcess` | whether a plugin runs, and its process ID |
 | 105 `GetReloadStatus` | the progress and result of the last reload |
-| 106 `CancelReload` | nothing; withdraws a reload that still waits |
+| 106 `CancelReload` | nothing; withdraws a reload that has changed nothing yet |
 | 107 `ReloadHenFromApplication` | a session with the new HEN, which replaces this one while the calling application stays open |
 
 A HEN without commands 100 to 103 or 105 to 107 answers `KAIHEN_RESULT_UNKNOWN_COMMAND`.
@@ -113,11 +113,13 @@ the HOME Menu: hbmenu's sessions with the old HEN are gone.
 
 1. HEN starts the new HEN beside itself, as it starts a plugin, and copies it
    every handle that the bootstrap gave. Up to here a failure ends the new
-   process and the old HEN goes on.
+   process and the old HEN goes on. So does closing the app that asked, or
+   `CancelReload`. From the next step on the reload finishes without the app.
 2. With Loader's FS requests held, it removes LayeredFS's entry branches from
    FS, waits until no FS worker is in the resident, and removes the rest. The
    6 MiB that LayeredFS added to FS's heap stay, and the new HEN uses them
-   again, so FS does not grow with each reload.
+   again, so FS does not grow with each reload. Only a HEN that needs a larger
+   region adds its own.
 3. It stops the plugins, points RO at the new HEN and exits.
 4. The new HEN replaces RO (`source/ro_reloader.cpp`): it starts
    `/kaihen/bin/ro/main` beside the running RO, ends that one, and connects to
@@ -149,3 +151,7 @@ When the player holds R while starting a native game, HEN lets the game's
 process start with the homebrew loader in place of the game. The first such
 launch runs the game normally while HEN saves its signed policy to the SD
 card; later launches start hbloader, which runs hbmenu.
+
+R must be held until the game starts. HEN parks Loader only while R is held
+and no application runs, so R pressed in a game, or let go in the HOME Menu,
+does nothing.

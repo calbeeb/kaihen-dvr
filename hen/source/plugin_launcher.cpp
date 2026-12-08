@@ -49,6 +49,7 @@ constexpr u64 TerminateNs = 5000000000;     ///< For PM to drop a terminated pro
 constexpr u64 LaunchNs = 15000000000;       ///< For Loader's two code mounts.
 constexpr u64 HandoffNs = 8000000000;       ///< For the plugin to take its handles.
 constexpr u64 ReadyNs = 5000000000;         ///< As the bootstrap waits for the ready event.
+constexpr u32 AbandonPolls = 100;           ///< For a hung handoff to end, at ProcessPollNs.
 constexpr u32 ParkAttempts = 3;
 
 class Deadline {
@@ -80,6 +81,9 @@ void joinThread(Thread* thread) {
 struct PluginLauncher::ExitRequestCall {
     u64 process = 0;
     Handle control = INVALID_HANDLE;
+    /// Nothing else closes the control session: the kernel could give its
+    /// handle to another session while the thread still uses it.
+    bool owns_control = false;
     Result result = 0;
     std::atomic<bool> finished{false};
     Thread thread = {};
@@ -128,6 +132,7 @@ Result PluginLauncher::begin(const Request& request) {
              MAKERESULT(Module_Libnx, LibnxError_NotInitialized));
     outcome_ = {};
     outcome_.request = request;
+    outcome_.closing = request.old_closing;
     outcome_.new_control = INVALID_HANDLE;
     finished_.store(false, std::memory_order_relaxed);
     mark(HenPluginStage_None);
@@ -248,20 +253,29 @@ PluginLauncher::ExitRequestCall** PluginLauncher::findExitRequest(u64 process) {
     return link;
 }
 
-/// Waits for the call's thread to end and frees the call.
-void PluginLauncher::releaseExitRequest(ExitRequestCall** link) {
+/// Waits for the call's thread to end and frees the call. Its control session
+/// goes to *out_control, or is closed when that is null.
+void PluginLauncher::releaseExitRequest(ExitRequestCall** link, Handle* out_control) {
     ExitRequestCall* call = *link;
     *link = call->next;
     joinThread(&call->thread);
+    if (call->owns_control) {
+        if (out_control)
+            *out_control = call->control;
+        else
+            ounce::closeHandle(&call->control);
+    }
     delete call;
 }
 
 /// The request has a thread of its own: a plugin that hangs never answers.
-Result PluginLauncher::sendExitRequest(u64 process, Handle control) {
+/// On failure the control session stays the caller's.
+Result PluginLauncher::sendExitRequest(u64 process, Handle control, bool takes_control) {
     auto* call = new (std::nothrow) ExitRequestCall;
     R_UNLESS(call, MAKERESULT(Module_Libnx, LibnxError_OutOfMemory));
     call->process = process;
     call->control = control;
+    call->owns_control = takes_control;
     const Result rc = startThread(&call->thread, exitRequestMain, call, CallStackSize);
     if (R_FAILED(rc)) {
         delete call;
@@ -276,9 +290,12 @@ Result PluginLauncher::sendExitRequest(u64 process, Handle control) {
 /// seconds. *out_refused is set when it answers that it does not know the
 /// request.
 Result PluginLauncher::waitForExit(bool* out_refused) {
-    const Request& request = outcome_.request;
+    Request& request = outcome_.request;
     const u64 process = request.old_process;
-    if (!request.old_closing) R_TRY(sendExitRequest(process, request.old_control));
+    if (!request.old_closing) {
+        R_TRY(sendExitRequest(process, request.old_control, true));
+        request.old_control = INVALID_HANDLE;
+    }
     outcome_.closing = true;
 
     const Deadline deadline(ExitNs);
@@ -286,7 +303,7 @@ Result PluginLauncher::waitForExit(bool* out_refused) {
         ExitRequestCall** link = findExitRequest(process);
         if (*link && (*link)->finished.load(std::memory_order_acquire)) {
             const Result answer = (*link)->result;
-            releaseExitRequest(link);
+            releaseExitRequest(link, &request.old_control);
             // A closed session means that the plugin is exiting already.
             if (R_FAILED(answer) && answer != KERNELRESULT(ConnectionClosed)) {
                 *out_refused = true;
@@ -309,7 +326,7 @@ Result PluginLauncher::stopOldProcess() {
     // Calls whose plugins have answered or exited since the last action.
     for (ExitRequestCall** link = &exit_requests_; *link;) {
         if ((*link)->process != process && (*link)->finished.load(std::memory_order_acquire))
-            releaseExitRequest(link);
+            releaseExitRequest(link, nullptr);
         else
             link = &(*link)->next;
     }
@@ -317,12 +334,21 @@ Result PluginLauncher::stopOldProcess() {
     const bool force = request.action == HenPluginAction_ForceStop ||
         request.action == HenPluginAction_ForceRestart;
     bool end = force || (request.old_control == INVALID_HANDLE && !request.old_closing);
-    if (!end) R_TRY(waitForExit(&end));
-    outcome_.closing = true;
-    if (end) R_TRY(terminate(process));
+    bool refused = false;
+    if (!end) R_TRY(waitForExit(&refused));
+    if (end || refused) {
+        const Result rc = terminate(process);
+        if (R_FAILED(rc)) {
+            // PM is still ending it, or would not. In the second case it is
+            // closing only when an exit request may still reach it.
+            outcome_.closing = rc == KERNELRESULT(TimedOut) || (request.old_closing && !refused);
+            return rc;
+        }
+    }
 
     // The process's end closes its side of the session, which ends the call.
-    if (ExitRequestCall** link = findExitRequest(process); *link) releaseExitRequest(link);
+    if (ExitRequestCall** link = findExitRequest(process); *link)
+        releaseExitRequest(link, nullptr);
     outcome_.stopped = true;
     ounce::closeHandle(&request.old_control);
     return 0;
@@ -521,12 +547,17 @@ Result PluginLauncher::adoptHen(HandoffCall& call) {
 /// Ends a handoff that the plugin will not complete. SM answers requests on
 /// FS's session in turn, so a lookup of a name that nobody registers would
 /// stop every program's lookups. HEN registers the name itself to end it.
-void PluginLauncher::abandonHandOff(HandoffCall& call, u64 process) {
+/// Returns false when the thread does not end: the process hangs in the
+/// handoff and PM will not end it.
+bool PluginLauncher::abandonHandOff(HandoffCall& call, u64 process) {
     call.abandoned.store(true, std::memory_order_release);
     terminate(process);
     Handle port = INVALID_HANDLE;
-    while (!call.finished.load(std::memory_order_acquire)) {
-        if (port == INVALID_HANDLE && !call.looked_up.load(std::memory_order_acquire)) {
+    u32 polls = 0;
+    while (!call.finished.load(std::memory_order_acquire) && polls < AbandonPolls) {
+        if (call.looked_up.load(std::memory_order_acquire)) {
+            polls++;
+        } else if (port == INVALID_HANDLE) {
             if (R_FAILED(smRegisterServiceInSpace(&port, MigrationServiceSpace,
                                                   smEncodeName("mig:usr"), false, 1)))
                 port = INVALID_HANDLE;
@@ -537,18 +568,24 @@ void PluginLauncher::abandonHandOff(HandoffCall& call, u64 process) {
         smUnregisterServiceInSpace(MigrationServiceSpace, smEncodeName("mig:usr"));
         svcCloseHandle(port);
     }
+    return call.finished.load(std::memory_order_acquire);
 }
 
 /// Runs the call's lookup and transfer on a thread of their own, for as long
-/// as the process lives and takes no more than 8 seconds.
-Result PluginLauncher::startThreadAndHandOff(HandoffCall& call, u64 process) {
+/// as the process lives and takes no more than 8 seconds. A thread that will
+/// not end keeps the call, and *call_link is then null.
+Result PluginLauncher::startThreadAndHandOff(HandoffCall** call_link, u64 process) {
+    HandoffCall& call = **call_link;
     call.launcher = this;
     R_TRY(startThread(&call.thread, handoffMain, &call, CallStackSize));
     const Deadline deadline(HandoffNs);
     bool abandoned = false;
     while (!call.finished.load(std::memory_order_acquire)) {
         if (deadline.passed() || !processExists(process)) {
-            abandonHandOff(call, process);
+            if (!abandonHandOff(call, process)) {
+                *call_link = nullptr;
+                return KERNELRESULT(TimedOut);
+            }
             abandoned = true;
             break;
         }
@@ -563,9 +600,12 @@ Result PluginLauncher::startThreadAndHandOff(HandoffCall& call, u64 process) {
 /// running without its service.
 Result PluginLauncher::handOff(u64 process) {
     mark(HenPluginStage_Handoff);
-    HandoffCall call;
-    call.transfer = adoptPlugin;
-    Result rc = startThreadAndHandOff(call, process);
+    auto* allocated = new (std::nothrow) HandoffCall;
+    R_UNLESS(allocated, MAKERESULT(Module_Libnx, LibnxError_OutOfMemory));
+    allocated->transfer = adoptPlugin;
+    Result rc = startThreadAndHandOff(&allocated, process);
+    if (!allocated) return rc;
+    HandoffCall& call = *allocated;
     if (R_SUCCEEDED(rc)) {
         mark(HenPluginStage_Ready);
         rc = svcSignalEvent(call.release);
@@ -586,6 +626,7 @@ Result PluginLauncher::handOff(u64 process) {
         outcome_.new_control = call.control;
     else
         ounce::closeHandle(&call.control);
+    delete allocated;
     return rc;
 }
 
@@ -604,22 +645,24 @@ Result PluginLauncher::startHen(HandOverHen hand_over, void* context, u64* out_p
     R_TRY(writePackage());
 
     u64 process = 0;
-    HandoffCall call;
+    Handle hen_session = INVALID_HANDLE;
+    auto* call = new (std::nothrow) HandoffCall;
+    R_UNLESS(call, MAKERESULT(Module_Libnx, LibnxError_OutOfMemory));
+    call->transfer = adoptHen;
+    call->hand_over = hand_over;
+    call->context = context;
     Result rc = launchProcess(program_id_, &process);
     if (R_SUCCEEDED(rc)) rc = startProcess(process);
-    if (R_SUCCEEDED(rc)) {
-        call.transfer = adoptHen;
-        call.hand_over = hand_over;
-        call.context = context;
-        rc = startThreadAndHandOff(call, process);
-    }
+    if (R_SUCCEEDED(rc)) rc = startThreadAndHandOff(&call, process);
+    if (call) hen_session = call->hen_session;
+    delete call;
     if (R_FAILED(rc)) {
-        ounce::closeHandle(&call.hen_session);
+        ounce::closeHandle(&hen_session);
         if (process) terminate(process);
         return rc;
     }
     *out_process = process;
-    *out_session = call.hen_session;
+    *out_session = hen_session;
     return 0;
 }
 
@@ -659,7 +702,7 @@ Result PluginLauncher::stopPlugins(const RunningPlugin* plugins, u32 count, u64 
     for (u32 index = 0; index < count; index++) {
         const RunningPlugin& plugin = plugins[index];
         if (plugin.process && plugin.control != INVALID_HANDLE && !plugin.closing)
-            sendExitRequest(plugin.process, plugin.control);
+            sendExitRequest(plugin.process, plugin.control, false);
     }
 
     // Only a plugin that is working on its exit is worth waiting for.

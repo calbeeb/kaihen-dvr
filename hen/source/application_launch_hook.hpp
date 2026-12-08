@@ -25,9 +25,9 @@ class ApplicationLaunchHook {
   public:
     ~ApplicationLaunchHook();
 
-    /// Looks for a creation event without asking PM anything, and returns
-    /// holdingLaunch().
-    bool launchArrived();
+    /// True when PM holds an application, also one that step() has not seen
+    /// yet. It asks PM nothing and changes nothing.
+    bool launchArrived() const;
     /// Starts a held application and gives up the registration.
     void release();
 

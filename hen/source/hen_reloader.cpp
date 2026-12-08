@@ -46,6 +46,8 @@ Result HenReloader::begin(const Request& request) {
     request_ = request;
     replaced_ = false;
     finished_.store(false, std::memory_order_relaxed);
+    cancelled_.store(false);
+    committed_.store(false);
     mark(HenReloadStage_None);
     Result rc = threadCreate(&thread_, threadMain, this, nullptr, StackSize, ThreadPriority, -2);
     if (R_SUCCEEDED(rc)) {
@@ -58,6 +60,15 @@ Result HenReloader::begin(const Request& request) {
     }
     busy_ = true;
     return 0;
+}
+
+bool HenReloader::cancel() {
+    cancelled_.store(true);
+    return !committed_.load();
+}
+
+Result HenReloader::checkCancelled() const {
+    return cancelled_.load() ? KERNELRESULT(Cancelled) : 0;
 }
 
 bool HenReloader::takeOutcome(Result* result, bool* replaced) {
@@ -82,6 +93,7 @@ void HenReloader::threadMain(void* argument) {
 Result HenReloader::handOver(void* context, Service* hen) {
     auto* self = static_cast<HenReloader*>(context);
     self->mark(HenReloadStage_HandOver);
+    R_TRY(self->checkCancelled());
     HenStatus status = {};
     R_TRY(henGetStatus(hen, &status));
     R_TRY(status.initialization_result);
@@ -120,6 +132,7 @@ Result HenReloader::removeLayeredFs(HenLayeredFsCarry* carry, bool* changed) {
 Result HenReloader::run() {
     mark(HenReloadStage_CheckRo);
     R_TRY(connectRoToHen(sm_proxy_, request_.own_session));
+    R_TRY(checkCancelled());
 
     mark(HenReloadStage_StartProcess);
     u64 process = 0;
@@ -136,8 +149,13 @@ Result HenReloader::run() {
         rc = otherApplicationRuns(request_.client_process) ? KAIHEN_RESULT_PLUGIN_BUSY : 0;
         if (R_FAILED(rc)) break;
         mark(HenReloadStage_LayeredFs);
+        layeredfs_.retireViews();
+        committed_.store(true);
+        rc = checkCancelled();
+        if (R_FAILED(rc)) break;
         rc = removeLayeredFs(&finish.layeredfs, &changed);
         if (R_SUCCEEDED(rc) || changed || layeredfs_.launchArrived()) break;
+        committed_.store(false);
     }
     if (R_FAILED(rc) && !changed) {
         // One that PM will not end stays idle: it waits for this one's exit.

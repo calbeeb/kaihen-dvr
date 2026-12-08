@@ -25,16 +25,25 @@ u64 g_hen_pid = 0;
 
 } // namespace
 
+/// Only the connected HEN may name another one. When it has ended, as when a
+/// reload fails halfway, a new HEN may connect itself.
 Result roControlAdopt(Handle copied_session, u64 caller_pid, u64* out_hen_pid) {
+    bool hen_ended = false;
     if (g_hen_control_ready && caller_pid != g_hen_pid) {
-        svcCloseHandle(copied_session);
-        return MAKERESULT(Module_Libnx, LibnxError_AlreadyInitialized);
+        HenStatus current = {};
+        hen_ended = henGetStatus(&g_hen_control, &current) == KERNELRESULT(ConnectionClosed);
+        if (!hen_ended) {
+            svcCloseHandle(copied_session);
+            return MAKERESULT(Module_Libnx, LibnxError_AlreadyInitialized);
+        }
     }
 
     Service incoming = {};
     serviceCreate(&incoming, copied_session);
     HenStatus status = {};
     Result rc = henGetStatus(&incoming, &status);
+    if (R_SUCCEEDED(rc) && hen_ended && status.process_id != caller_pid)
+        rc = MAKERESULT(Module_Libnx, LibnxError_AlreadyInitialized);
     if (R_FAILED(rc)) {
         svcCloseHandle(copied_session);
         return rc;

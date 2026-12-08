@@ -240,13 +240,18 @@ typedef enum {
     HenHomebrewCommand_GetPluginProcess = 103,
     /// Returns HenReloadStatus.
     HenHomebrewCommand_GetReloadStatus = 105,
-    /// Withdraws a reload that is still waiting. Otherwise returns NotFound.
+    /// Withdraws a reload that has changed nothing yet. One that is already
+    /// running then ends with HenReloadPhase_Failed. Returns NotFound when
+    /// there is none, or when it may be too late: GetReloadStatus says what
+    /// happens.
     HenHomebrewCommand_CancelReload = 106,
     /// Replaces the running HEN with /kaihen/bin/hen/main and RO with
     /// /kaihen/bin/ro/main, without a restart of the console, and starts the
     /// plugins again. The calling application stays open; HEN waits until no
     /// other one runs. Returns a session that the new HEN answers, as this one
-    /// is answered now. It closes when the reload fails. A HEN without it
+    /// is answered now. It closes when the reload fails. Closing the session
+    /// that the command was sent on, as the application's exit does, withdraws
+    /// the reload as CancelReload does. Plugins cannot use it. A HEN without it
     /// answers KAIHEN_RESULT_UNKNOWN_COMMAND.
     HenHomebrewCommand_ReloadHenFromApplication = 107,
 } HenHomebrewCommand;

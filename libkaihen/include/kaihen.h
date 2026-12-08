@@ -332,10 +332,11 @@ NX_INLINE Result henGetPluginProcess(Service* s, const HenPluginName* name,
 /// the plugins, while the calling application stays open. Only the new HEN
 /// answers on *out, so a request waits there until it has started; the
 /// session closes when the reload fails. Meanwhile henGetReloadStatus works
-/// on s until the old HEN exits. Afterwards every session that the program
-/// got from the old HEN is gone, its service manager included: the program
-/// must exit to the HOME Menu, not to its loader. Its session with RO is gone
-/// too, and it must not use it or RO's services during the reload.
+/// on s until the old HEN exits. Keep s open until then: closing it withdraws
+/// the reload when that is still possible. Afterwards every session that the
+/// program got from the old HEN is gone, its service manager included: the
+/// program must exit to the HOME Menu, not to its loader. Its session with RO
+/// is gone too, and it must not use it or RO's services during the reload.
 NX_INLINE Result henReloadFromApplication(Service* s, Service* out) {
     Handle session = INVALID_HANDLE;
     Result rc = serviceDispatch(s, HenHomebrewCommand_ReloadHenFromApplication,
@@ -356,7 +357,7 @@ NX_INLINE Result henGetReloadStatus(Service* s, HenReloadStatus* out) {
     return serviceDispatchOut(s, HenHomebrewCommand_GetReloadStatus, *out);
 }
 
-/// Withdraws a reload that has not begun.
+/// Withdraws a reload that has changed nothing yet.
 NX_INLINE Result henCancelReload(Service* s) {
     return serviceDispatch(s, HenHomebrewCommand_CancelReload);
 }

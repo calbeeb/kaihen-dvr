@@ -34,6 +34,9 @@
 /// begins its work once this process has exited: first it replaces RO too
 /// (RoReloader).
 ///
+/// cancel() withdraws the reload until LayeredFS is being removed. After that
+/// it goes on to the end: FS, RO and the plugins need the new HEN then.
+///
 /// It runs on a thread of its own, so that HEN's main loop can answer RO. The
 /// main loop steps nothing else and asks PM nothing while busy().
 class HenReloader {
@@ -64,6 +67,10 @@ class HenReloader {
     /// Takes request.own_session, also on failure.
     Result begin(const Request& request);
     bool busy() const { return busy_; }
+    /// Asks for the reload's withdrawal. False when it may be too late; the
+    /// reload is then still withdrawn if removing LayeredFS fails harmlessly.
+    /// A withdrawn reload's result is KERNELRESULT(Cancelled).
+    bool cancel();
     /// True once the thread has finished. When *replaced is true the new HEN
     /// waits for this process to exit, whatever the result.
     bool takeOutcome(Result* result, bool* replaced);
@@ -75,6 +82,7 @@ class HenReloader {
 
     void mark(HenReloadStage stage) { stage_.store(stage, std::memory_order_relaxed); }
     Result run();
+    Result checkCancelled() const;
     Result removeLayeredFs(HenLayeredFsCarry* carry, bool* changed);
 
     GameArm& game_;
@@ -87,6 +95,10 @@ class HenReloader {
     bool replaced_ = false;
     Result result_ = 0;
     std::atomic<bool> finished_{false};
+    /// Each side sets its own flag before it reads the other's, so that a
+    /// cancel() that returns true is always seen.
+    std::atomic<bool> cancelled_{false};
+    std::atomic<bool> committed_{false};
     std::atomic<HenReloadStage> stage_{HenReloadStage_None};
 };
 

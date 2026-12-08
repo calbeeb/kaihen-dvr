@@ -33,6 +33,7 @@ constexpr int ThreadPriority = 0x2C;
 /// A new RO that cannot run has ended by then.
 constexpr u64 SettleNs = 500000000;
 constexpr u32 ConnectAttempts = 50;
+constexpr u32 KeepAttempts = 5;
 constexpr u64 ConnectRetryNs = 100000000;
 constexpr u64 ConnectNs = 15000000000;
 
@@ -55,9 +56,10 @@ Result connectRoToHen(SmProxy& sm_proxy, Handle hen_session) {
     return rc;
 }
 
-Result RoReloader::begin(u64 own_process, Handle hen_session) {
+Result RoReloader::begin(u64 own_process, Handle hen_session, bool replace) {
     own_process_ = own_process;
     hen_session_ = hen_session;
+    replace_ = replace;
     outcome_ = {};
     finished_.store(false, std::memory_order_relaxed);
     connect_deadline_.store(0, std::memory_order_relaxed);
@@ -138,11 +140,34 @@ Result RoReloader::connect() {
     }
     R_TRY(rc);
     Handle reader = INVALID_HANDLE;
-    R_TRY(sm_proxy_.openService("ro:dmnt", &reader));
+    for (u32 attempt = 0; attempt < ConnectAttempts; attempt++) {
+        if (attempt) svcSleepThread(ConnectRetryNs);
+        rc = sm_proxy_.openService("ro:dmnt", &reader);
+        if (R_SUCCEEDED(rc)) break;
+    }
+    R_TRY(rc);
     return game_.replaceReaderSession(reader);
 }
 
+/// The old HEN may not have pointed RO at this one.
+Result RoReloader::keepRunning() {
+    Result rc = 0;
+    for (u32 attempt = 0; attempt < KeepAttempts; attempt++) {
+        if (attempt) svcSleepThread(ConnectRetryNs);
+        rc = connectRoToHen(sm_proxy_, hen_session_);
+        if (R_SUCCEEDED(rc)) break;
+    }
+    return rc;
+}
+
 Result RoReloader::run() {
+    if (!replace_) return keepRunning();
+    const Result rc = replaceRunning();
+    if (!outcome_.new_process) keepRunning();
+    return rc;
+}
+
+Result RoReloader::replaceRunning() {
     u64 program = 0;
     R_TRY(findRunning(&program));
     u64 process = 0;

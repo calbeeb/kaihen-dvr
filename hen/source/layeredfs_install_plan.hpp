@@ -189,6 +189,10 @@ class LayeredFsInstallation {
     u64 domain_table_ = 0;
     /// The heap region that an earlier HEN left in FS, if any.
     HenLayeredFsCarry carry_ = {};
+    /// This installation uses that region, whose size can be larger than
+    /// HeapExpansion. It adds its own when the old one is too small.
+    bool reuses_region_ = false;
+    u64 region_size_ = 0;
     bool sd_pinned_ = false;
     u64 next_version_address_ = 0;
     u64 current_context_address_ = 0;

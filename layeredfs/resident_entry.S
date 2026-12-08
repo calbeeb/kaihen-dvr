@@ -8,6 +8,15 @@
  */
 .arch armv8.5-a
 #include "resident_memory_layout.h"
+#if defined(LAYEREDFS_BUILTIN)
+#include "entry_count.h"
+#else
+/* HEN never unmaps the temporary resident while its hooks are in use. */
+.macro resident_enter
+.endm
+.macro resident_leave
+.endm
+#endif
 
 .section .text.layeredfs_read_entry, "ax", %progbits
 .balign 4
@@ -18,7 +27,9 @@ layeredfsReadEntry:
     pacibsp
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    resident_enter
     bl layeredfsReadDispatch
+    resident_leave
     ldp x29, x30, [sp], #16
     retab
 .size layeredfsReadEntry, . - layeredfsReadEntry
@@ -31,7 +42,9 @@ layeredfsSizeEntry:
     bti jc
     stp x29, x30, [sp, #-16]!
     mov x29, sp
+    resident_enter
     bl layeredfsSizeDispatch
+    resident_leave
     ldp x29, x30, [sp], #16
     retab
 .size layeredfsSizeEntry, . - layeredfsSizeEntry
@@ -52,7 +65,9 @@ layeredfsSizeEntry:
     str x0, [sp, #16]
     mov x29, sp
     mov x1, x19
+    resident_enter
     bl layeredfsBindOpenResult
+    resident_leave
     ldr x0, [sp, #16]
     ldp x29, x30, [sp], #32
     ldr x16, \continuation
@@ -77,7 +92,9 @@ layeredfsRetireEntry:
     stp x29, x30, [sp, #-32]!
     str x0, [sp, #16]
     mov x29, sp
+    resident_enter
     bl layeredfsRetireStorage
+    resident_leave
     ldr x0, [sp, #16]
     ldp x29, x30, [sp], #32
     ldr x16, layeredfsRetireContinuation

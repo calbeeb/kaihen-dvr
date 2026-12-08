@@ -44,6 +44,11 @@ int main(int argc, char** argv) {
         if (R_SUCCEEDED(rc)) {
             rc = server.run();
         }
+        if (server.replaced()) {
+            // Threads of HEN can still be in a request, and use the server's
+            // sessions. The kernel ends them and closes everything at once.
+            svcExitProcess();
+        }
     }
     smExit();
     return static_cast<int>(rc);

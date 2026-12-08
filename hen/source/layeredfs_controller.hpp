@@ -70,8 +70,13 @@ class LayeredFsController {
     bool settled() const;
     /// True when a HEN reload may take LayeredFS out of FS.
     bool canRemove() const { return canPause() && settled(); }
+    /// Withdraws the last game's view, for a HEN reload. An application that
+    /// was started in place of a modded game has one. When something still
+    /// has that RomFS open after a while, the view stays, and the open RomFS
+    /// is the game's own once LayeredFS has been removed.
+    void retireViews();
     /// True when PM holds a new application. It makes no PM call.
-    bool launchArrived() { return application_hook_.launchArrived(); }
+    bool launchArrived() const { return application_hook_.launchArrived(); }
     /// LayeredFsInstallation::uninstall(), for a HEN reload.
     Result remove(HenLayeredFsCarry* carry, bool* changed);
     /// Stops holding new applications, for a HEN reload. Asks PM.

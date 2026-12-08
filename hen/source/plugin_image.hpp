@@ -39,6 +39,30 @@ inline bool isCompleteNso(const u8 header[NsoHeaderSize], u64 file_size) {
     return true;
 }
 
+/// Whether two plugin names mean the same file: the SD card's file system
+/// ignores case.
+inline bool samePluginName(const char* a, const char* b) {
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c; };
+    while (*a && lower(*a) == lower(*b)) {
+        a++;
+        b++;
+    }
+    return lower(*a) == lower(*b);
+}
+
+/// As many plugins as the bootstrap lists in plugin-status.txt, and the size
+/// that it cuts the file off at.
+constexpr size_t MaxStatusPlugins = 32;
+constexpr size_t MaxStatusSize = 4095;
+
+/// Whether plugin-status.txt lists every plugin that the bootstrap started.
+/// At either limit some may be missing.
+inline bool isCompletePluginStatus(const char* text, size_t size) {
+    size_t lines = 0;
+    for (size_t index = 0; index < size; index++) lines += text[index] == '\n';
+    return size < MaxStatusSize && lines < MaxStatusPlugins;
+}
+
 /// Reads the next "<name>: running..." line of plugin-status.txt, which the
 /// bootstrap writes in the order it started the plugins. Lines of plugins
 /// that were not started are skipped. Returns false at the end.

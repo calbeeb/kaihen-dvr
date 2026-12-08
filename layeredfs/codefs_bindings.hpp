@@ -103,8 +103,8 @@ struct CodeFsFileBinding {
 // FS-owned writable memory, separate from the mapped RX resident. An object
 // may be prepared by one worker while other workers forward it natively.
 struct CodeFsBindingTable {
-    // FS workers inside a CodeFS hook entry. codefs_entry.S changes it at
-    // the table's address, so it stays the first field. The RomFS entries
+    // FS workers inside a hook entry. entry_count.h changes it at the
+    // table's address, so it stays the first field. The RomFS entries also
     // count themselves in ResidentRoot::in_flight.
     uint64_t active_entries;
     uint32_t claim_lock;

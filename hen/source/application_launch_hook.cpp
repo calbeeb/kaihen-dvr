@@ -32,9 +32,10 @@ ApplicationLaunchHook::~ApplicationLaunchHook() {
     release();
 }
 
-bool ApplicationLaunchHook::launchArrived() {
-    if (state_ == State::WaitingForEvent) step(false);
-    return holdingLaunch();
+/// eventWait would clear the event, and step() would miss the launch.
+bool ApplicationLaunchHook::launchArrived() const {
+    return holdingLaunch() || (state_ == State::WaitingForEvent &&
+        R_SUCCEEDED(svcWaitSynchronizationSingle(event_.revent, 0)));
 }
 
 /// An application that PM holds must be started before this process exits.

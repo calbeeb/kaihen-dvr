@@ -332,12 +332,12 @@ test: all
 
 # The built-in resident has BUILTIN_CODE_SIZE code pages and is installed by
 # HEN.
-build/builtin-resident-entry.o: resident_entry.S \
+build/builtin-resident-entry.o: resident_entry.S entry_count.h \
                                 resident_memory_layout.h | build
 	$(A64_PREFIX)gcc -DLAYEREDFS_MAPPED_RESIDENT -DLAYEREDFS_BUILTIN \
 	    -DLAYEREDFS_RESIDENT_CODE_SIZE=$(BUILTIN_CODE_SIZE) -c $< -o $@
 
-build/codefs-entry.o: codefs_entry.S | build
+build/codefs-entry.o: codefs_entry.S entry_count.h | build
 	$(A64_PREFIX)gcc -c $< -o $@
 
 build/builtin-resident-adapter.o: resident_adapter.cpp \

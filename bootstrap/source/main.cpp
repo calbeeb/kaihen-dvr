@@ -25,6 +25,7 @@
 #include "startup.hpp"
 #include "../../common/policy_package.hpp"
 #include "../../common/sd_writer.hpp"
+#include "../../hen/source/plugin_image.hpp"
 
 using BootstrapMemory = ounce::RetainedMemory<ounce::MemoryWriter::RetainedStorage>;
 using BootstrapGate = ounce::LoaderGate<ounce::MemoryWriter::RetainedStorage>;
@@ -719,7 +720,7 @@ static void _launchPlugins(LaunchState* args, ounce::CompilerTlsScope& tls,
         entry.name[length - 4] = '\0';
         // LayeredFS belongs to HEN. An older plugin left on SD must not
         // install a second set of hooks over the built-in resident.
-        if (__builtin_strcmp(entry.name, "layeredfs") == 0)
+        if (ounce::samePluginName(entry.name, "layeredfs"))
             continue;
 
         _launchPlugin(args, tls, policy, entry.name);
